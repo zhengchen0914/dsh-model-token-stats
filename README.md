@@ -2,7 +2,6 @@
 
 在 DeepSeek Harness 的侧边栏添加「Token 用量」入口，统计**每个模型**的 token 消耗，可按**天**或按**小时**查看。
 
-![Token 用量页面](docs/preview.png)
 
 ## 安装
 
