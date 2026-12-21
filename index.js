@@ -13,9 +13,16 @@
  * persistence revision; only changed logs are re-read.
  */
 
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
 const STATS_PATH = '/api/token-usage-stats/stats'
 const SCAN_CONCURRENCY = 4
 const MAX_BUCKETS = 5000
+const CACHE_VERSION = 1
+const CACHE_DIR_NAME = 'dsh-model-token-stats'
+const CACHE_FILE_NAME = 'session-cache.v1.json'
 
 export const name = 'token-usage-stats'
 export const inject = ['sessionQuery', 'sessionPersistence', 'connection', 'sessions']
@@ -206,6 +213,61 @@ export function apply(ctx) {
   let syncPromise = null
   let lastSync = { at: 0, ms: 0, scanned: 0, errors: 0, errorSamples: [] }
 
+  // Per-session extraction cache persisted under DSH_HOME so a restart does not
+  // rescan unchanged session logs. A revision change still re-reads that log.
+  const dshHome = process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
+  const cacheDir = path.join(dshHome, 'storages', CACHE_DIR_NAME)
+  const cacheFile = path.join(cacheDir, CACHE_FILE_NAME)
+  let cacheLoadPromise = null
+  let restoredFromDisk = 0
+  let cacheRestoreError = null
+  let lastPersistedAt = 0
+  let lastPersistError = null
+
+  function cacheLoad() {
+    if (cacheLoadPromise !== null) return cacheLoadPromise
+    cacheLoadPromise = (async () => {
+      try {
+        const text = await fs.readFile(cacheFile, 'utf8')
+        const parsed = JSON.parse(text)
+        if (!parsed || parsed.version !== CACHE_VERSION || !parsed.sessions || typeof parsed.sessions !== 'object') {
+          cacheRestoreError = 'cache version or shape mismatch'
+          return
+        }
+        for (const [id, record] of Object.entries(parsed.sessions)) {
+          if (record && typeof record.rev === 'string' && Array.isArray(record.entries)) {
+            cache.set(id, { rev: record.rev, entries: record.entries })
+            restoredFromDisk += 1
+          }
+        }
+        lastPersistedAt = typeof parsed.savedAt === 'number' ? parsed.savedAt : 0
+      } catch (error) {
+        if (error && error.code === 'ENOENT') return
+        cacheRestoreError = error && error.message ? error.message : String(error)
+      }
+    })()
+    return cacheLoadPromise
+  }
+
+  async function persistCache() {
+    try {
+      const payload = JSON.stringify({ version: CACHE_VERSION, savedAt: Date.now(), sessions: Object.fromEntries(cache) })
+      await fs.mkdir(cacheDir, { recursive: true })
+      const tempFile = `${cacheFile}.${process.pid}.tmp`
+      await fs.writeFile(tempFile, payload, 'utf8')
+      try {
+        await fs.rename(tempFile, cacheFile)
+      } catch (error) {
+        await fs.rm(cacheFile, { force: true })
+        await fs.rename(tempFile, cacheFile)
+      }
+      lastPersistedAt = Date.now()
+      lastPersistError = null
+    } catch (error) {
+      lastPersistError = error && error.message ? error.message : String(error)
+    }
+  }
+
   async function collectRevisions() {
     const revisions = new Map()
     const snapshots = await ctx.sessionPersistence.list()
@@ -229,8 +291,12 @@ export function apply(ctx) {
     if (syncPromise !== null) return syncPromise
     syncPromise = (async () => {
       const started = Date.now()
+      await cacheLoad()
       const revisions = await collectRevisions()
-      for (const id of [...cache.keys()]) if (!revisions.has(id)) cache.delete(id)
+      let removed = 0
+      for (const id of [...cache.keys()]) {
+        if (!revisions.has(id)) { cache.delete(id); removed += 1 }
+      }
       const dirty = []
       for (const [id, rev] of revisions) {
         if (cache.get(id)?.rev !== rev) dirty.push([id, rev])
@@ -256,12 +322,17 @@ export function apply(ctx) {
       const workers = []
       for (let i = 0; i < Math.min(SCAN_CONCURRENCY, Math.max(1, dirty.length)); i += 1) workers.push(worker())
       await Promise.all(workers)
+      if (scanned > 0 || removed > 0) await persistCache()
       lastSync = {
         at: Date.now(),
         ms: Date.now() - started,
         scanned,
         errors: errorSamples.length,
         errorSamples: errorSamples.slice(0, 5),
+        restored: restoredFromDisk,
+        cacheError: cacheRestoreError,
+        persistedAt: lastPersistedAt,
+        persistError: lastPersistError,
       }
     })().finally(() => { syncPromise = null })
     return syncPromise
@@ -430,6 +501,10 @@ export function apply(ctx) {
         syncedAt: lastSync.at,
         errors: lastSync.errors,
         errorSamples: lastSync.errorSamples,
+        restored: lastSync.restored || 0,
+        cacheError: lastSync.cacheError || null,
+        persistedAt: lastSync.persistedAt || 0,
+        persistError: lastSync.persistError || null,
         bucketTruncated,
       },
     }

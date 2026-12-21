@@ -27,7 +27,7 @@ window.__ModuleLoader__.load({
       rangeHour72: '近 72 小时',
       rangeHourAll: '全部',
       loading: '正在读取会话日志…',
-      loadingHint: '首次打开需要扫描全部会话，可能需要几秒钟。',
+      loadingHint: '首次打开或缓存失效时需要扫描全部会话；之后重启会复用本地缓存，只读取有变化的会话。',
       errorTitle: '无法读取统计数据',
       retry: '重试',
       empty: '该时间范围内没有 token 用量记录。',
@@ -60,11 +60,13 @@ window.__ModuleLoader__.load({
       metaScanned: '本次扫描',
       metaUpdated: '更新于',
       metaErrors: '读取失败',
+      metaRestored: '缓存恢复',
       totalShort: '合计',
       barHint: '点击柱条，查看该时段各模型明细',
       noTokenCalls: '次调用未上报 token 用量',
       incompleteWarning: '有会话读取失败，统计可能不完整；点「刷新」重试。',
       bucketTruncated: '时段过多，趋势图仅显示部分时段；汇总数字仍覆盖完整范围。',
+      persistWarning: '缓存写入失败，重启后需要重新扫描。',
       methodology: '口径：总 Token = 未缓存输入 + 缓存读 + 缓存写 + 输出；按本机本地时间分桶；缓存写仅在提供方上报时显示。',
     }
 
@@ -85,7 +87,7 @@ window.__ModuleLoader__.load({
       rangeHour72: 'Last 72 hours',
       rangeHourAll: 'All',
       loading: 'Reading session logs…',
-      loadingHint: 'The first open scans every session and may take a few seconds.',
+      loadingHint: 'The first open (or after cache loss) scans every session; later restarts reuse the local cache and only read changed sessions.',
       errorTitle: 'Could not load statistics',
       retry: 'Retry',
       empty: 'No token usage in this time range.',
@@ -118,11 +120,13 @@ window.__ModuleLoader__.load({
       metaScanned: 'Scanned now',
       metaUpdated: 'Updated',
       metaErrors: 'Read errors',
+      metaRestored: 'Restored',
       totalShort: 'Total',
       barHint: 'Select a bar to see that period by model',
       noTokenCalls: 'calls reported no token usage',
       incompleteWarning: 'Some sessions could not be read, so totals may be incomplete. Select Refresh to retry.',
       bucketTruncated: 'Too many periods; the chart shows only part of the range while totals still cover all of it.',
+      persistWarning: 'Could not write the cache file; the next restart will need to rescan.',
       methodology: 'Total tokens = uncached input + cache read + cache write + output; grouped by this machine’s local time; cache write appears only when a provider reports it.',
     }
 
@@ -513,6 +517,8 @@ window.__ModuleLoader__.load({
       const warnings = []
       if (data.meta && data.meta.errors > 0) warnings.push(t('incompleteWarning'))
       if (data.meta && data.meta.bucketTruncated) warnings.push(t('bucketTruncated'))
+      if (data.meta && data.meta.persistError) warnings.push(t('persistWarning'))
+      const restoredText = data.meta && data.meta.restored > 0 ? ` · ${t('metaRestored')} ${data.meta.restored}` : ''
       return h(React.Fragment, null,
         warnings.length > 0 ? h('div', { className: 'tu-warning', role: 'status' }, warnings.join(' ')) : null,
         h('section', { className: 'tu-cards', 'aria-label': t('summary') },
@@ -542,7 +548,7 @@ window.__ModuleLoader__.load({
           h('summary', null, `${t('timeDetail')} · ${(data.buckets || []).filter((b) => b.totals.totalTokens > 0).length}`),
           h(BucketTable, { data, t })),
         h('div', { className: 'tu-meta' },
-          `${t('metaSessions')} ${data.meta.sessions} · ${t('metaScanned')} ${data.meta.scanned} · ${t('metaUpdated')} ${formatClock(data.meta.syncedAt)}`
+          `${t('metaSessions')} ${data.meta.sessions} · ${t('metaScanned')} ${data.meta.scanned}${restoredText} · ${t('metaUpdated')} ${formatClock(data.meta.syncedAt)}`
           + (data.meta.errors > 0 ? ` · ${t('metaErrors')} ${data.meta.errors}` : '')),
         h('div', { className: 'tu-method' }, t('methodology')))
     }
