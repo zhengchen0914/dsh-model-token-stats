@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Token usage stats",
+    "description": "Adds a Token usage entry to the sidebar. Reads token usage reported by models in local session logs and totals it per model and per day or hour, showing uncached input, cache read, output, call count and cache hit rate (cache write appears only when a provider reports it). Use the day/hour switch and range buttons (7/30 days, 24/72 hours, or all); select a bar to see that period's per-model breakdown, or expand Time detail for exact numbers. Total tokens = uncached input + cache read + cache write + output, grouped by local time. Read-only and local: it makes no network requests. Usage from retries and failed attempts is counted when reported; inherited fork history is not double-counted. Also includes a provider-group summary table and a trend chart switchable between by-model and by-group."
+  }
+}

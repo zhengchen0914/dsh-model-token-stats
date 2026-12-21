@@ -1,0 +1,56 @@
+{
+  "name": "dsh-model-token-stats",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "DSH plugin: per-model and per-provider-group token usage statistics from local session logs, by day or hour.",
+  "license": "MIT",
+  "author": "zhengchen0914",
+  "homepage": "https://github.com/zhengchen0914/dsh-model-token-stats#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhengchen0914/dsh-model-token-stats.git"
+  },
+  "bugs": {
+    "url": "https://github.com/zhengchen0914/dsh-model-token-stats/issues"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "token-usage",
+    "statistics"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE",
+    "docs"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.4"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-layout"
+      ]
+    }
+  }
+}
