@@ -278,7 +278,10 @@ export function apply(ctx) {
     try {
       for (const session of ctx.sessions.list()) {
         if (revisions.has(session.id)) continue
-        const length = Array.isArray(session.events) ? session.events.length : Date.now()
+        // DSH 0.4's Session exposes `seq` (the log offset) rather than `events`.
+        const length = typeof session.seq === 'number'
+          ? session.seq
+          : (Array.isArray(session.events) ? session.events.length : Date.now())
         revisions.set(session.id, `live:${length}`)
       }
     } catch {

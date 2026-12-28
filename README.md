@@ -5,7 +5,7 @@
 
 ## 安装
 
-需要 DSH 0.3.x（`engines.dsh` 为 `^0.3.0-rc.4`）。
+需要 DSH 0.4.x（`engines.dsh` 为 `^0.4.0-rc.1`）。DSH 0.3.x 请使用旧版 0.1.1。
 
 - 在 DSH 的 **插件 → 添加插件** 中输入 `dsh-model-token-stats`
 - 命令行：`dsh plugin --profile <profile> add dsh-model-token-stats`

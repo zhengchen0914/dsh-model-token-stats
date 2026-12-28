@@ -1,6 +1,6 @@
 {
   "name": "dsh-model-token-stats",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
   "description": "DSH plugin: per-model and per-provider-group token usage statistics from local session logs, by day or hour.",
   "license": "MIT",
@@ -38,7 +38,7 @@
     "docs"
   ],
   "engines": {
-    "dsh": "^0.3.0-rc.4"
+    "dsh": "^0.4.0-rc.1"
   },
   "dsh": {
     "bundle": {
