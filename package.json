@@ -1,6 +1,7 @@
 {
   "name": "dsh-model-token-stats",
-  "version": "0.1.2",
+  "version": "0.1.3",
+  "scripts": { "test": "node --test" },
   "type": "module",
   "description": "DSH plugin: per-model and per-provider-group token usage statistics from local session logs, by day or hour.",
   "license": "MIT",

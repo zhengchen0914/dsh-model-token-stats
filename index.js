@@ -6,7 +6,7 @@
  * assistant settlement contributes the usage it reports (data.usage for an
  * assistant/message, otherwise the last usage chunk in its stream), a later
  * sample for the same turn/step replaces the previous one, and
- * `llm/retry-started` closes the slot so the retried attempt adds.
+ * `llm/retry-started` or a finished assistant/attempt closes the slot.
  *
  * Each contribution is additionally attributed to its provider/model and the
  * local hour/day of the event that reported it. Sessions are cached by their
@@ -20,9 +20,9 @@ import path from 'node:path'
 const STATS_PATH = '/api/token-usage-stats/stats'
 const SCAN_CONCURRENCY = 4
 const MAX_BUCKETS = 5000
-const CACHE_VERSION = 1
+const CACHE_VERSION = 2
 const CACHE_DIR_NAME = 'dsh-model-token-stats'
-const CACHE_FILE_NAME = 'session-cache.v1.json'
+const CACHE_FILE_NAME = `session-cache.v${CACHE_VERSION}.json`
 
 export const name = 'token-usage-stats'
 export const inject = ['sessionQuery', 'sessionPersistence', 'connection', 'sessions']
@@ -58,6 +58,8 @@ function zeroTotals() {
     cacheWriteTokens: 0,
     reasoningTokens: 0,
     calls: 0,
+    reportedCalls: 0,
+    unreportedCalls: 0,
   }
 }
 
@@ -71,11 +73,10 @@ function bucketsFromUsage(usage) {
   }
 }
 
-function samePrimaryBuckets(left, right) {
-  return left.inputTokens === right.inputTokens
-    && left.outputTokens === right.outputTokens
-    && left.cacheReadTokens === right.cacheReadTokens
-    && left.cacheWriteTokens === right.cacheWriteTokens
+function validUsage(sample) {
+  return sample != null && [sample.inputTokens, sample.outputTokens,
+    sample.cacheReadTokens ?? 0, sample.cacheWriteTokens ?? 0]
+    .every(n => Number.isSafeInteger(n) && n >= 0)
 }
 
 function validRoute(value) {
@@ -123,39 +124,27 @@ function extractEntries(log) {
     }
     if (type !== 'assistant/message' && type !== 'assistant/attempt') continue
 
-    const usage = usageOfEvent(event)
-    if (usage === undefined) continue
     const data = event.data || {}
-    const buckets = bucketsFromUsage(usage)
-    const previous = last !== null && last.turn === data.turn && last.step === data.step ? last.buckets : null
-    if (previous !== null && samePrimaryBuckets(previous, buckets)) continue
-    last = { turn: data.turn, step: data.step, buckets }
-
-    // Inherited events still update the fold state above but are never counted.
-    if (index < inherited) continue
-
-    let model = null
-    if (type === 'assistant/message') {
-      const source = data.message && data.message.source
-      if (validRoute(source)) model = { provider: source.provider, model: source.model }
+    // One mutable row per attempt, never one per usage sample. Keep inherited
+    // slots for boundary detection but never publish them as child calls.
+    if (!last || last.turn !== data.turn || last.step !== data.step) {
+      const entry = { ...zeroTotals(), calls: 1, unreportedCalls: 1 }
+      last = { turn: data.turn, step: data.step, entry }
+      if (index >= inherited) entries.push(entry)
     }
-    if (model === null) model = route
-    const provider = model ? model.provider : 'unknown'
-    const modelId = model ? model.model : 'unknown'
-
-    const delta = {
-      time: typeof event.time === 'number' ? event.time : 0,
-      provider,
-      model: modelId,
-      inputTokens: buckets.inputTokens - (previous ? previous.inputTokens : 0),
-      outputTokens: buckets.outputTokens - (previous ? previous.outputTokens : 0),
-      cacheReadTokens: buckets.cacheReadTokens - (previous ? previous.cacheReadTokens : 0),
-      cacheWriteTokens: buckets.cacheWriteTokens - (previous ? previous.cacheWriteTokens : 0),
-      reasoningTokens: buckets.reasoningTokens - (previous ? previous.reasoningTokens : 0),
+    const { entry } = last
+    entry.time = event.time
+    entry.provider = route?.provider ?? 'unknown'
+    entry.model = route?.model ?? 'unknown'
+    const usage = usageOfEvent(event)
+    // Missing samples cannot erase an earlier valid report; explicit zeros can.
+    if (validUsage(usage)) {
+      Object.assign(entry, bucketsFromUsage(usage), { reportedCalls: 1, unreportedCalls: 0 })
+      entry.totalTokens = entry.inputTokens + entry.outputTokens + entry.cacheReadTokens + entry.cacheWriteTokens
     }
-    delta.totalTokens = delta.inputTokens + delta.outputTokens + delta.cacheReadTokens + delta.cacheWriteTokens
-    delta.calls = 1
-    entries.push(delta)
+    if (type === 'assistant/attempt' && data.stream?.some(r => r.type === 'chunk' && r.chunk?.type === 'finish')) {
+      last = null
+    }
   }
   return entries
 }
@@ -168,6 +157,8 @@ function addEntry(target, entry) {
   target.cacheWriteTokens += entry.cacheWriteTokens
   target.reasoningTokens += entry.reasoningTokens
   target.calls += entry.calls
+  target.reportedCalls += entry.reportedCalls
+  target.unreportedCalls += entry.unreportedCalls
 }
 
 function bucketStartOf(time, bucket) {
@@ -462,7 +453,7 @@ export function apply(ctx) {
         groupMap.set(model.provider, group)
       }
       addEntry(group, model)
-      if (model.totalTokens > 0) group.modelCount += 1
+      if (model.calls > 0) group.modelCount += 1
     }
     const allTimeGroupTotals = new Map()
     for (const entry of all) {

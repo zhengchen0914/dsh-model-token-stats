@@ -63,7 +63,8 @@ window.__ModuleLoader__.load({
       metaRestored: '缓存恢复',
       totalShort: '合计',
       barHint: '点击柱条，查看该时段各模型明细',
-      noTokenCalls: '次调用未上报 token 用量',
+      reported: '已上报', missing: '未上报',
+      noTokenCalls: '次调用未上报有效用量，Token 合计仅含已上报部分。',
       incompleteWarning: '有会话读取失败，统计可能不完整；点「刷新」重试。',
       bucketTruncated: '时段过多，趋势图仅显示部分时段；汇总数字仍覆盖完整范围。',
       persistWarning: '缓存写入失败，重启后需要重新扫描。',
@@ -123,7 +124,8 @@ window.__ModuleLoader__.load({
       metaRestored: 'Restored',
       totalShort: 'Total',
       barHint: 'Select a bar to see that period by model',
-      noTokenCalls: 'calls reported no token usage',
+      reported: 'Reported', missing: 'Unreported',
+      noTokenCalls: 'calls without valid usage. Token totals include reported usage only.',
       incompleteWarning: 'Some sessions could not be read, so totals may be incomplete. Select Refresh to retry.',
       bucketTruncated: 'Too many periods; the chart shows only part of the range while totals still cover all of it.',
       persistWarning: 'Could not write the cache file; the next restart will need to rescan.',
@@ -277,10 +279,33 @@ window.__ModuleLoader__.load({
       return state
     }
 
+    function callText(row, t, full = false) {
+      const count = `${formatInt(row.calls)} ${t('callsUnit')}`
+      if (row.unreportedCalls == null) return count
+      const reported = full ? ` · ${t('reported')} ${formatInt(row.reportedCalls)}` : ''
+      const missing = full || row.unreportedCalls ? ` · ${t('missing')} ${formatInt(row.unreportedCalls)}` : ''
+      return count + reported + missing
+    }
+
+    function tokenText(row, field = 'totalTokens') {
+      return row.calls && row.reportedCalls === 0 ? '—' : formatInt(row[field])
+    }
+
+    function usageCells(row, showWrite, total) {
+      return h(React.Fragment, null,
+        h('td', null, tokenText(row, 'inputTokens')),
+        h('td', null, tokenText(row, 'cacheReadTokens')),
+        h('td', null, hitRateText(row)),
+        showWrite ? h('td', null, tokenText(row, 'cacheWriteTokens')) : null,
+        h('td', null, tokenText(row, 'outputTokens')),
+        h('td', null, tokenText(row)),
+        h('td', null, total > 0 && row.reportedCalls !== 0 ? (row.totalTokens / total * 100).toFixed(1) + '%' : '—'))
+    }
+
     function StatCard({ label, value, sub, title }) {
       return h('div', { className: 'tu-card' },
         h('div', { className: 'tu-card-label' }, label),
-        h('div', { className: 'tu-card-value', title: title || formatInt(value) }, formatCompact(value)),
+        h('div', { className: 'tu-card-value', title: title || (value == null ? '—' : formatInt(value)) }, value == null ? '—' : formatCompact(value)),
         sub ? h('div', { className: 'tu-card-sub' }, sub) : null)
     }
 
@@ -289,13 +314,13 @@ window.__ModuleLoader__.load({
       const isGroup = dimension === 'group'
       const bucketField = isGroup ? 'groups' : 'models'
       const series = isGroup
-        ? (data.groups || []).filter((g) => g.totalTokens > 0).map((g) => ({
+        ? (data.groups || []).filter((g) => g.calls > 0).map((g) => ({
           key: g.key,
           label: g.name,
           note: `${g.modelCount} ${t('groupModelsUnit')}`,
           color: groupColors.get(g.key),
         }))
-        : (data.models || []).filter((m) => m.totalTokens > 0).map((m) => ({
+        : (data.models || []).filter((m) => m.calls > 0).map((m) => ({
           key: m.key,
           label: m.model,
           note: m.provider,
@@ -316,10 +341,10 @@ window.__ModuleLoader__.load({
 
       const titleFor = (b) => {
         const bucketTotals = b[bucketField] || {}
-        const lines = [b.fullLabel, `${t('totalTokens')}: ${formatInt(b.totals.totalTokens)}`]
+        const lines = [b.fullLabel, `${t('totalTokens')}: ${tokenText(b.totals)}`]
         for (const item of series) {
           const value = bucketTotals[item.key]
-          if (value && value.totalTokens > 0) lines.push(`${item.label} · ${item.note}: ${formatInt(value.totalTokens)}`)
+          if (value?.calls) lines.push(`${item.label} · ${item.note}: ${tokenText(value)} · ${callText(value, t)}`)
         }
         return lines.join('\n')
       }
@@ -357,10 +382,10 @@ window.__ModuleLoader__.load({
         detail = h('div', { className: 'tu-chart-hint' }, t('barHint'))
       } else {
         const selectedTotals = selected[bucketField] || {}
-        const rows = series.filter((item) => selectedTotals[item.key] && selectedTotals[item.key].totalTokens > 0)
+        const rows = series.filter((item) => selectedTotals[item.key]?.calls)
         const showWrite = selected.totals.cacheWriteTokens > 0
         detail = h('div', { className: 'tu-bucket-detail' },
-          h('div', { className: 'tu-bucket-detail-title' }, `${selected.fullLabel} · ${t('totalTokens')} ${formatInt(selected.totals.totalTokens)}`),
+          h('div', { className: 'tu-bucket-detail-title' }, `${selected.fullLabel} · ${t('totalTokens')} ${tokenText(selected.totals)} · ${callText(selected.totals, t)}`),
           h('div', { className: 'tu-table-wrap' },
             h('table', { className: 'tu-table' },
               h('thead', null, h('tr', null,
@@ -377,14 +402,9 @@ window.__ModuleLoader__.load({
                 return h('tr', { key: item.key },
                   h('td', null, h('div', { className: 'tu-model-name' },
                     h('span', { className: 'tu-dot', style: { backgroundColor: item.color } }),
-                    h('span', null, item.label))),
-                  h('td', null, formatInt(value.inputTokens)),
-                  h('td', null, formatInt(value.cacheReadTokens)),
-                  h('td', null, hitRateText(value)),
-                  showWrite ? h('td', null, formatInt(value.cacheWriteTokens)) : null,
-                  h('td', null, formatInt(value.outputTokens)),
-                  h('td', null, formatInt(value.totalTokens)),
-                  h('td', null, selected.totals.totalTokens > 0 ? ((value.totalTokens / selected.totals.totalTokens) * 100).toFixed(1) + '%' : '—'))
+                    h('span', null, isGroup ? item.label : `${item.label} · ${item.note}`)),
+                    h('div', { className: 'tu-model-provider' }, callText(value, t))),
+                  usageCells(value, showWrite, selected.totals.totalTokens))
               })))))
       }
 
@@ -397,8 +417,8 @@ window.__ModuleLoader__.load({
 
     function ModelTable({ data, t, colors }) {
       const total = data.totals.totalTokens
-      const models = (data.models || []).filter((m) => m.totalTokens > 0)
-      const hiddenCalls = (data.models || []).filter((m) => m.totalTokens === 0).reduce((sum, m) => sum + m.calls, 0)
+      const models = (data.models || []).filter((m) => m.calls > 0)
+      const missing = data.totals.unreportedCalls
       const showWrite = data.totals.cacheWriteTokens > 0
       const table = h('div', { className: 'tu-table-wrap' },
         h('table', { className: 'tu-table' },
@@ -416,29 +436,17 @@ window.__ModuleLoader__.load({
               h('div', { className: 'tu-model-name' },
                 h('span', { className: 'tu-dot', style: { backgroundColor: colors.get(m.key) || 'var(--dsw-alias-border-l2)' } }),
                 h('span', null, m.model)),
-              h('div', { className: 'tu-model-provider' }, `${m.provider} · ${formatInt(m.calls)} ${t('callsUnit')}`)),
-            h('td', null, formatInt(m.inputTokens)),
-            h('td', null, formatInt(m.cacheReadTokens)),
-            h('td', null, hitRateText(m)),
-            showWrite ? h('td', null, formatInt(m.cacheWriteTokens)) : null,
-            h('td', null, formatInt(m.outputTokens)),
-            h('td', null, formatInt(m.totalTokens)),
-            h('td', null, total > 0 ? ((m.totalTokens / total) * 100).toFixed(1) + '%' : '—')))),
+              h('div', { className: 'tu-model-provider' }, `${m.provider} · ${callText(m, t)}`)),
+            usageCells(m, showWrite, total)))),
           h('tfoot', null, h('tr', null,
             h('td', null, t('allModels')),
-            h('td', null, formatInt(data.totals.inputTokens)),
-            h('td', null, formatInt(data.totals.cacheReadTokens)),
-            h('td', null, hitRateText(data.totals)),
-            showWrite ? h('td', null, formatInt(data.totals.cacheWriteTokens)) : null,
-            h('td', null, formatInt(data.totals.outputTokens)),
-            h('td', null, formatInt(data.totals.totalTokens)),
-            h('td', null, '100%')))))
+            usageCells(data.totals, showWrite, total)))))
       return h(React.Fragment, null, table,
-        hiddenCalls > 0 ? h('div', { className: 'tu-note' }, `${hiddenCalls} ${t('noTokenCalls')}`) : null)
+        missing > 0 ? h('div', { className: 'tu-note' }, `${formatInt(missing)} ${t('noTokenCalls')}`) : null)
     }
 
     function BucketTable({ data, t }) {
-      const rows = (data.buckets || []).filter((b) => b.totals.totalTokens > 0).slice().reverse()
+      const rows = (data.buckets || []).filter((b) => b.totals.calls > 0).slice().reverse()
       const showWrite = data.totals.cacheWriteTokens > 0
       return h('div', { className: 'tu-table-wrap' },
         h('table', { className: 'tu-table' },
@@ -451,18 +459,18 @@ window.__ModuleLoader__.load({
             showWrite ? h('th', { scope: 'col' }, t('cacheWrite')) : null,
             h('th', { scope: 'col' }, t('output')))),
           h('tbody', null, rows.map((b) => h('tr', { key: b.key },
-            h('td', null, b.fullLabel),
-            h('td', null, formatInt(b.totals.totalTokens)),
-            h('td', null, formatInt(b.totals.inputTokens)),
-            h('td', null, formatInt(b.totals.cacheReadTokens)),
+            h('td', null, b.fullLabel, b.totals.unreportedCalls > 0 ? ` · ${t('missing')} ${formatInt(b.totals.unreportedCalls)}` : ''),
+            h('td', null, tokenText(b.totals)),
+            h('td', null, tokenText(b.totals, 'inputTokens')),
+            h('td', null, tokenText(b.totals, 'cacheReadTokens')),
             h('td', null, hitRateText(b.totals)),
-            showWrite ? h('td', null, formatInt(b.totals.cacheWriteTokens)) : null,
-            h('td', null, formatInt(b.totals.outputTokens)))))))
+            showWrite ? h('td', null, tokenText(b.totals, 'cacheWriteTokens')) : null,
+            h('td', null, tokenText(b.totals, 'outputTokens')))))))
     }
 
     function GroupTable({ data, t, groupColors }) {
       const total = data.totals.totalTokens
-      const groups = (data.groups || []).filter((g) => g.totalTokens > 0)
+      const groups = (data.groups || []).filter((g) => g.calls > 0)
       const showWrite = data.totals.cacheWriteTokens > 0
       return h('div', { className: 'tu-table-wrap' },
         h('table', { className: 'tu-table' },
@@ -480,28 +488,17 @@ window.__ModuleLoader__.load({
               h('div', { className: 'tu-model-name' },
                 h('span', { className: 'tu-dot', style: { backgroundColor: groupColors.get(g.key) || 'var(--dsw-alias-border-l2)' } }),
                 h('span', null, g.name)),
-              h('div', { className: 'tu-model-provider' }, `${g.modelCount} ${t('groupModelsUnit')} · ${formatInt(g.calls)} ${t('callsUnit')}`)),
-            h('td', null, formatInt(g.inputTokens)),
-            h('td', null, formatInt(g.cacheReadTokens)),
-            h('td', null, hitRateText(g)),
-            showWrite ? h('td', null, formatInt(g.cacheWriteTokens)) : null,
-            h('td', null, formatInt(g.outputTokens)),
-            h('td', null, formatInt(g.totalTokens)),
-            h('td', null, total > 0 ? ((g.totalTokens / total) * 100).toFixed(1) + '%' : '—')))),
+              h('div', { className: 'tu-model-provider' }, `${g.modelCount} ${t('groupModelsUnit')} · ${callText(g, t)}`)),
+            usageCells(g, showWrite, total)))),
           h('tfoot', null, h('tr', null,
             h('td', null, t('allGroups')),
-            h('td', null, formatInt(data.totals.inputTokens)),
-            h('td', null, formatInt(data.totals.cacheReadTokens)),
-            h('td', null, hitRateText(data.totals)),
-            showWrite ? h('td', null, formatInt(data.totals.cacheWriteTokens)) : null,
-            h('td', null, formatInt(data.totals.outputTokens)),
-            h('td', null, formatInt(data.totals.totalTokens)),
-            h('td', null, '100%')))))
+            usageCells(data.totals, showWrite, total)))))
     }
 
     function DataView({ data, t }) {
       const [dimension, setDimension] = useState('model')
       const totals = data.totals
+      const known = totals.reportedCalls !== 0
       const promptBase = totals.inputTokens + totals.cacheReadTokens + totals.cacheWriteTokens
       const hitRate = promptBase > 0 ? (totals.cacheReadTokens / promptBase) * 100 : null
       const colors = new Map((data.models || []).map((m) => [
@@ -522,16 +519,16 @@ window.__ModuleLoader__.load({
       return h(React.Fragment, null,
         warnings.length > 0 ? h('div', { className: 'tu-warning', role: 'status' }, warnings.join(' ')) : null,
         h('section', { className: 'tu-cards', 'aria-label': t('summary') },
-          h(StatCard, { label: t('totalTokens'), value: totals.totalTokens, sub: `${formatInt(totals.calls)} ${t('callsUnit')}` }),
-          h(StatCard, { label: t('uncachedInput'), value: totals.inputTokens }),
-          h(StatCard, { label: t('cacheRead'), value: totals.cacheReadTokens, sub: hitRate === null ? null : `${t('cacheHit')} ${hitRate.toFixed(1)}%` }),
-          h(StatCard, { label: t('output'), value: totals.outputTokens }),
+          h(StatCard, { label: t('totalTokens'), value: known ? totals.totalTokens : null, sub: callText(totals, t, true) }),
+          h(StatCard, { label: t('uncachedInput'), value: known ? totals.inputTokens : null }),
+          h(StatCard, { label: t('cacheRead'), value: known ? totals.cacheReadTokens : null, sub: hitRate === null ? null : `${t('cacheHit')} ${hitRate.toFixed(1)}%` }),
+          h(StatCard, { label: t('output'), value: known ? totals.outputTokens : null }),
           showWrite ? h(StatCard, { label: t('cacheWrite'), value: totals.cacheWriteTokens }) : null),
         h('section', { className: 'tu-panel' },
           h('div', { className: 'tu-panel-head' },
             h('h2', null, t('trend')),
             h('div', { className: 'tu-panel-tools' },
-              h('span', { className: 'tu-panel-note' }, `${t('peak')} ${formatCompact(peak)}`),
+              h('span', { className: 'tu-panel-note' }, `${t('peak')} ${known ? formatCompact(peak) : '—'}`),
               h('div', { className: 'tu-seg', role: 'group', 'aria-label': t('trendBy') },
                 [['model', t('byModel')], ['group', t('byGroup')]].map(([value, label]) =>
                   h('button', { key: value, type: 'button', className: 'tu-seg-btn', 'aria-pressed': dimension === value ? 'true' : 'false', onClick: () => setDimension(value) }, label))))),
@@ -545,7 +542,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'tu-panel-head' }, h('h2', null, t('models'))),
           h(ModelTable, { data, t, colors })),
         h('details', { className: 'tu-details' },
-          h('summary', null, `${t('timeDetail')} · ${(data.buckets || []).filter((b) => b.totals.totalTokens > 0).length}`),
+          h('summary', null, `${t('timeDetail')} · ${(data.buckets || []).filter((b) => b.totals.calls > 0).length}`),
           h(BucketTable, { data, t })),
         h('div', { className: 'tu-meta' },
           `${t('metaSessions')} ${data.meta.sessions} · ${t('metaScanned')} ${data.meta.scanned}${restoredText} · ${t('metaUpdated')} ${formatClock(data.meta.syncedAt)}`
