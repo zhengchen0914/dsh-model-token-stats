@@ -19,7 +19,7 @@ import path from 'node:path'
 
 const STATS_PATH = '/api/token-usage-stats/stats'
 const SCAN_CONCURRENCY = 4
-const MAX_BUCKETS = 5000
+const HOUR = 3600000
 const CACHE_VERSION = 2
 const CACHE_DIR_NAME = 'dsh-model-token-stats'
 const CACHE_FILE_NAME = `session-cache.v${CACHE_VERSION}.json`
@@ -164,17 +164,18 @@ function addEntry(target, entry) {
 function bucketStartOf(time, bucket) {
   const date = new Date(time)
   if (bucket === 'hour') {
-    date.setMinutes(0, 0, 0)
-    return date.getTime()
+    // Avoid setMinutes jumping to the first occurrence of a repeated hour.
+    return time - date.getMinutes() * 60000 - date.getSeconds() * 1000 - date.getMilliseconds()
   }
   date.setHours(0, 0, 0, 0)
   return date.getTime()
 }
 
 function nextBucketStart(start, bucket) {
+  if (bucket === 'hour') return start + HOUR
   const date = new Date(start)
-  if (bucket === 'hour') date.setHours(date.getHours() + 1, 0, 0, 0)
-  else date.setDate(date.getDate() + 1)
+  date.setDate(date.getDate() + 1)
+  date.setHours(0, 0, 0, 0)
   return date.getTime()
 }
 
@@ -191,8 +192,18 @@ function bucketLabels(start, bucket) {
 }
 
 function normalizeQuery(url) {
+  const day = url.searchParams.get('day')
+  if (day !== null) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null
+    const start = new Date(`${day}T00:00:00`).getTime()
+    if (!Number.isFinite(start) || bucketLabels(start, 'day').key !== day) return null
+    return { bucket: 'hour', range: 'day', day, start }
+  }
   const bucket = url.searchParams.get('bucket') === 'hour' ? 'hour' : 'day'
   const requested = url.searchParams.get('range')
+  if (requested === 'all' && url.searchParams.get('overview') === '1') {
+    return { bucket: 'day', range: 'all', overview: true }
+  }
   const valid = bucket === 'day' ? ['7d', '30d', 'all'] : ['24h', '72h', 'all']
   const range = requested !== null && valid.includes(requested) ? requested : (bucket === 'day' ? '7d' : '24h')
   return { bucket, range }
@@ -332,7 +343,7 @@ export function apply(ctx) {
     return syncPromise
   }
 
-  function buildStats(bucket, range) {
+  function buildStats({ bucket, range, day, start: dayStart, overview = false }) {
     const now = Date.now()
     const all = []
     for (const session of cache.values()) {
@@ -344,7 +355,10 @@ export function apply(ctx) {
     let firstStart = null
     let lastStart = bucketStartOf(now, bucket)
 
-    if (range === 'all') {
+    if (day) {
+      firstStart = from = dayStart
+      to = lastStart = nextBucketStart(dayStart, 'day') - 1
+    } else if (range === 'all') {
       let min = null
       for (const entry of all) if (min === null || entry.time < min) min = entry.time
       if (min !== null) {
@@ -361,9 +375,7 @@ export function apply(ctx) {
     } else {
       const hours = range === '72h' ? 72 : 24
       const thisHour = bucketStartOf(now, 'hour')
-      const date = new Date(thisHour)
-      date.setHours(date.getHours() - (hours - 1), 0, 0, 0)
-      firstStart = date.getTime()
+      firstStart = thisHour - (hours - 1) * HOUR
       from = firstStart
     }
 
@@ -372,29 +384,30 @@ export function apply(ctx) {
     const modelInfo = new Map()
     const bucketMap = new Map()
 
-    let bucketTruncated = false
-    if (firstStart !== null) {
-      let start = firstStart
-      while (start <= lastStart && bucketMap.size < MAX_BUCKETS) {
+    function ensureBucket(start) {
+      if (!bucketMap.has(start)) {
         bucketMap.set(start, { totals: zeroTotals(), models: new Map(), groups: new Map() })
-        start = nextBucketStart(start, bucket)
       }
-      if (start <= lastStart) bucketTruncated = true
+      return bucketMap.get(start)
+    }
+    // Fixed windows stay dense. For long legacy all-time queries omit idle
+    // periods instead of cutting off the newest events at an arbitrary limit.
+    const sparse = overview || (range === 'all' && firstStart !== null &&
+      lastStart - firstStart >= (bucket === 'hour' ? 72 : 90 * 24) * HOUR)
+    if (!sparse && firstStart !== null) {
+      for (let start = firstStart; start <= lastStart; start = nextBucketStart(start, bucket)) ensureBucket(start)
     }
 
-    // Totals and per-model numbers always cover the whole selected range, even
-    // if the number of display buckets is capped. Only the time series is capped.
     for (const entry of all) {
       if (from !== null && entry.time < from) continue
-      if (entry.time > to) continue
+      if (entry.time > to || entry.time > now) continue
       const key = modelKey(entry.provider, entry.model)
       if (!modelInfo.has(key)) modelInfo.set(key, { provider: entry.provider, model: entry.model })
       let modelTotal = modelTotals.get(key)
       if (modelTotal === undefined) { modelTotal = zeroTotals(); modelTotals.set(key, modelTotal) }
       addEntry(modelTotal, entry)
       addEntry(totals, entry)
-      const bucketEntry = bucketMap.get(bucketStartOf(entry.time, bucket))
-      if (bucketEntry === undefined) continue
+      const bucketEntry = ensureBucket(bucketStartOf(entry.time, bucket))
       let bucketModel = bucketEntry.models.get(key)
       if (bucketModel === undefined) { bucketModel = zeroTotals(); bucketEntry.models.set(key, bucketModel) }
       addEntry(bucketModel, entry)
@@ -466,8 +479,12 @@ export function apply(ctx) {
     const groups = [...groupMap.values()].sort((a, b) => b.totalTokens - a.totalTokens || a.name.localeCompare(b.name))
 
     const buckets = []
-    for (const [start, value] of bucketMap) {
+    for (const [start, value] of [...bucketMap].sort(([a], [b]) => a - b)) {
       const labels = bucketLabels(start, bucket)
+      if (bucket === 'hour' && bucketLabels(start - HOUR, bucket).key === labels.key) {
+        labels.key += `:${start}`
+        labels.fullLabel += ' (2)'
+      }
       const modelsObject = {}
       for (const [key, total] of value.models) modelsObject[key] = total
       const groupsObject = {}
@@ -479,6 +496,7 @@ export function apply(ctx) {
       ok: true,
       bucket,
       range,
+      ...(day ? { day } : {}),
       from,
       to,
       timezoneOffset: new Date(now).getTimezoneOffset(),
@@ -499,7 +517,8 @@ export function apply(ctx) {
         cacheError: lastSync.cacheError || null,
         persistedAt: lastSync.persistedAt || 0,
         persistError: lastSync.persistError || null,
-        bucketTruncated,
+        sparse,
+        bucketTruncated: false,
       },
     }
   }
@@ -507,9 +526,10 @@ export function apply(ctx) {
   async function serveStats(request) {
     try {
       const url = new URL(request.url)
-      const { bucket, range } = normalizeQuery(url)
+      const query = normalizeQuery(url)
+      if (!query) return Response.json({ ok: false, error: 'Invalid day (expected YYYY-MM-DD)' }, { status: 400 })
       await sync()
-      const stats = buildStats(bucket, range)
+      const stats = buildStats(query)
       return new Response(JSON.stringify(stats), {
         status: 200,
         headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },

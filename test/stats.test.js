@@ -39,10 +39,12 @@ async function fixture(t, events, inheritedEventCount = 0) {
       if (old === undefined) delete process.env.DSH_HOME
       else process.env.DSH_HOME = old
     }
-    return async (bucket = 'day') => {
-      const response = await handler(new Request(`http://localhost/api/token-usage-stats/stats?bucket=${bucket}&range=all`))
+    return async (bucket = 'day', options = {}, status = 200) => {
+      const params = new URLSearchParams({ bucket, range: 'all', ...options })
+      const response = await handler(new Request(`http://localhost/api/token-usage-stats/stats?${params}`))
       const data = await response.json()
-      assert.equal(response.status, 200, data.error)
+      assert.equal(response.status, status, data.error)
+      if (status !== 200) return data
       assert.equal(data.meta.errors, 0)
       assert.equal(data.meta.persistError, null)
       return data
@@ -114,4 +116,69 @@ test('ignore v1, restore v2, refresh changed session', async t => {
   f.snapshot.revision = 'r2'
   check((await read()).totals, 2, 1, 15)
   assert.equal(f.reads(), 2)
+})
+
+test('all-time overview and legacy hours include both ends of a year without empty gaps', async t => {
+  const yearAgo = now - 365 * 86400000
+  const f = await fixture(t, [message(usage(9), 1, now), message(usage(1), 2, yearAgo), message(undefined, 3, yearAgo)])
+  const read = f.mount()
+  for (const overview of ['1', '0']) {
+    const result = await read('hour', { overview })
+    assert.equal(result.bucket, overview === '1' ? 'day' : 'hour')
+    assert.equal(result.buckets.length, 2)
+    assert.equal(result.meta.bucketTruncated, false)
+    assert.ok(result.buckets[0].start < result.buckets[1].start)
+    check(result.buckets[0].totals, 2, 1, 1)
+    check(result.buckets[1].totals, 1, 1, 9)
+    check(result.totals, 3, 2, 10)
+  }
+  assert.equal((await read('hour', { range: '72h', overview: '1' })).buckets.length, 72)
+  assert.equal(f.reads(), 1)
+})
+
+test('day drill-down isolates local midnight boundaries and includes empty hours', async t => {
+  const start = new Date(2024, 0, 17).getTime()
+  const end = new Date(2024, 0, 18).getTime()
+  const f = await fixture(t, [message(usage(5), 1, start - 1), message(usage(10), 2, start),
+    message(undefined, 3, start + 3600000), message(usage(20), 4, end - 1), message(usage(7), 5, end)])
+  const read = f.mount()
+  const day = '2024-01-17'
+  const overview = await read('day', { overview: '1' })
+  const data = await read('day', { day, overview: '1' })
+  assert.deepEqual([data.bucket, data.day, data.range, data.from, data.to], ['hour', day, 'day', start, end - 1])
+  assert.equal(data.buckets.length, 24)
+  assert.deepEqual(data.totals, overview.buckets.find(b => b.key === day).totals)
+  check(data.models[0], 3, 2, 30)
+  check(data.groups[0], 3, 2, 30)
+  check(data.buckets[0].totals, 1, 1, 10)
+  check(data.buckets[1].totals, 1, 0, 0)
+  check(data.buckets[2].totals, 0, 0, 0)
+  check(data.buckets[23].totals, 1, 1, 20)
+})
+
+test('reject invalid day parameters before scanning', async t => {
+  const f = await fixture(t, [])
+  const read = f.mount()
+  for (const day of ['', '2024-02-31', '2024-2-1', 'bad']) {
+    assert.equal((await read('hour', { day }, 400)).ok, false)
+  }
+  assert.equal(f.reads(), 0)
+})
+
+test('local DST days have 23 or 25 unique hourly buckets', async t => {
+  const old = process.env.TZ
+  try {
+    process.env.TZ = 'America/New_York'
+    const f = await fixture(t, ['-04:00', '-05:00'].map((zone, i) =>
+      message(usage(5 + i), i + 1, Date.parse(`2024-11-03T01:30:00${zone}`))))
+    const read = f.mount()
+    const spring = await read('hour', { day: '2024-03-10' })
+    assert.equal(spring.buckets.length, 23)
+    const fall = await read('hour', { day: '2024-11-03' })
+    assert.equal(new Set(fall.buckets.map(b => b.key)).size, 25)
+    assert.deepEqual(fall.buckets.filter(b => b.totals.calls).map(b => b.totals.totalTokens), [5, 6])
+  } finally {
+    if (old === undefined) delete process.env.TZ
+    else process.env.TZ = old
+  }
 })
